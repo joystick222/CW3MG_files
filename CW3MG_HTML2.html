@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CW3MG装配流程检测</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f4;
+            margin: 0;
+            padding: 20px;
+            overflow: hidden;
+        }
+
+        .header {
+            display: flex;
+            align-items: center;
+            margin-bottom: 20px;
+            font-size: 24px;
+            font-weight: bold;
+        }
+
+        .main-container {
+            display: flex;
+            gap: 20px;
+            height: calc(100vh - 100px);
+            max-width: 100%;
+            overflow: hidden;
+        }
+
+        .left-panel,
+        .right-panel {
+            background-color: #fff;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            padding: 15px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+        }
+
+        .left-panel {
+            flex: 3;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-width: 0;
+            overflow: hidden;
+            position: relative;
+        }
+
+        .video-container {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            position: relative;
+        }
+
+        #videoCanvas {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            image-rendering: -webkit-optimize-contrast;
+            image-rendering: crisp-edges;
+        }
+
+        .right-panel {
+            flex: 1;
+            width: auto;
+            min-width: 250px;
+            max-width: 300px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .detections {
+            flex: 1;
+            overflow-y: auto;
+            padding-right: 5px;
+        }
+
+        .detections h2 {
+            margin-top: 0;
+            font-size: 16px;
+            margin-bottom: 10px;
+        }
+
+        .detections ul {
+            list-style-type: none;
+            padding-left: 0;
+            margin: 0;
+        }
+
+        .detections li {
+            padding: 6px 0;
+            font-size: 14px;
+        }
+
+        .button-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .button-group button {
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            width: 120px;
+        }
+
+        .status-text {
+            font-weight: bold;
+        }
+
+        .status-normal {
+            color: #00aa00;
+        }
+
+        .status-warning {
+            color: #ff0000;
+        }
+
+        .status-unknown {
+            color: #999999;
+        }
+    </style>
+</head>
+<body>
+
+<!-- 标题 -->
+<div class="header">CW3MG装配流程检测</div>
+
+<!-- 主容器 -->
+<div class="main-container">
+
+    <!-- 左边图像区域 -->
+    <div class="left-panel">
+        <div class="video-container">
+            <canvas id="videoCanvas"></canvas>
+        </div>
+    </div>
+
+    <!-- 右边操作与信息区域 -->
+    <div class="right-panel">
+        <!-- 检测信息展示框 -->
+        <div class="detections">
+            <h2>检测信息</h2>
+            <ul id="resultsList">
+                <li><strong>包装流程进行中:</strong> <span id="processStatus" class="status-text status-unknown">未知</span></li>
+                <li><strong>端子状态:</strong> <span id="plugStatus" class="status-text status-unknown">未知</span></li>
+                <li><strong>隔弧板放入:</strong> <span id="blackStatus" class="status-text status-unknown">未知</span></li>
+                <li><strong>说明书放入:</strong> <span id="bookStatus" class="status-text status-unknown">未知</span></li>
+                <!-- 错误警报 -->
+                <li><strong>错误警报:</strong> <span id="warningStatus" class="status-text status-normal">无</span></li>
+            </ul>
+        </div>
+
+        <!-- 控制按钮 -->
+        <div class="button-group">
+            <button onclick="startServices()">检查服务</button>
+            <button onclick="startTransmission()">开始传输</button>
+            <button onclick="stopTransmission()">暂停传输</button>
+        </div>
+    </div>
+</div>
+
+<!-- 错误警报模态框 -->
+<div id="errorModal" style="
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0,0,0,0.6);
+    z-index: 1000;
+    justify-content: center;
+    align-items: center;
+">
+    <div style="
+        background: white;
+        padding: 20px 40px;
+        border-radius: 8px;
+        text-align: center;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        max-width: 400px;
+    ">
+        <h3 style="margin: 0 0 15px; color: #d32f2f;">⚠️ 装配流程存在错误</h3>
+        <p>请操作工检查装配状态并手动确认。</p>
+        <button onclick="closeErrorModal()" style="
+            margin-top: 15px;
+            padding: 8px 20px;
+            background-color: #d32f2f;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+        ">确认</button>
+    </div>
+</div>
+
+<script>
+    // 获取 canvas 上下文
+    const canvas = document.getElementById("videoCanvas");
+    const ctx = canvas.getContext("2d");
+
+    // 设置初始画布尺寸
+    function setupCanvas() {
+        const container = document.querySelector('.video-container');
+        const containerWidth = container.clientWidth;
+        const containerHeight = container.clientHeight;
+
+        const aspectRatio = 16 / 9;
+        let canvasWidth, canvasHeight;
+
+        if (containerWidth / containerHeight > aspectRatio) {
+            canvasHeight = containerHeight;
+            canvasWidth = canvasHeight * aspectRatio;
+        } else {
+            canvasWidth = containerWidth;
+            canvasHeight = canvasWidth / aspectRatio;
+        }
+
+        canvas.width = canvasWidth;
+        canvas.height = canvasHeight;
+        canvas.style.width = canvasWidth + 'px';
+        canvas.style.height = canvasHeight + 'px';
+    }
+
+    setupCanvas();
+    window.addEventListener('resize', setupCanvas);
+
+    let ws = null;
+    let lastImageUrl = null;
+    let pendingImage = null;
+    let animationFrameId = null;
+    let lastFrameTime = 0;
+    const targetFPS = 20;
+    const frameInterval = 1000 / targetFPS;
+    let heartbeatInterval = null;
+
+    // ✅ 关键状态：控制是否允许弹出错误提示
+    // true: 无错误 或 错误已解除 → 允许下次错误弹窗
+    // false: 有错误且尚未被“系统重置”（需等 warming_flag 变 false）
+    let currentErrorAcknowledged = true;
+
+    /**
+     * 播放警告音效
+     */
+    function playAlertSound() {
+        const audioUrl = new URL('warmingsound.mp3', window.location.href).href;
+        const alertAudio = new Audio(audioUrl);
+        alertAudio.volume = 0.8;
+        alertAudio.play().catch(e => {
+            console.warn("警告音效播放失败:", e);
+        });
+    }
+
+    /**
+     * 显示错误模态框
+     */
+    function showErrorModal() {
+        document.getElementById('errorModal').style.display = 'flex';
+        document.body.style.overflow = 'hidden';
+    }
+
+    /**
+     * 关闭错误模态框（仅关闭 UI，不重置状态）
+     */
+    function closeErrorModal() {
+        document.getElementById('errorModal').style.display = 'none';
+        document.body.style.overflow = '';
+        // 注意：不修改 currentErrorAcknowledged！
+        // 状态只在 warming_flag 变为 false 时重置
+    }
+
+    /**
+     * 绘制图像到 Canvas
+     */
+    function drawFrame(url) {
+        if (lastImageUrl) {
+            URL.revokeObjectURL(lastImageUrl);
+        }
+
+        const img = new Image();
+        img.onload = () => {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            lastImageUrl = url;
+        };
+        img.src = url;
+    }
+
+    /**
+     * 渲染主循环
+     */
+    function renderLoop(timestamp) {
+        if (timestamp - lastFrameTime >= frameInterval) {
+            if (pendingImage) {
+                drawFrame(pendingImage);
+                pendingImage = null;
+                lastFrameTime = timestamp;
+            }
+        }
+        animationFrameId = requestAnimationFrame(renderLoop);
+    }
+
+    /**
+     * 通用状态更新函数
+     */
+    function updateStatus(elementId, status, trueText = "正常", falseText = "异常") {
+        const element = document.getElementById(elementId);
+        if (status === true) {
+            element.innerText = trueText;
+            element.className = "status-text status-normal";
+        } else if (status === false) {
+            element.innerText = falseText;
+            element.className = "status-text status-warning";
+        } else {
+            element.innerText = "未知";
+            element.className = "status-text status-unknown";
+        }
+    }
+
+    /**
+     * 启动服务
+     */
+    async function startServices() {
+        alert("正在尝试确认 PC1 的服务，请确保它们可以在后台运行。");
+        try {
+            await fetch("http://192.168.8.30:8101/start", { method: "POST" });
+            alert("✅ PC1服务已经启动");
+        } catch (e) {
+            alert("❌ 服务未在运行，请先确保运行 py 文件");
+            console.error(e);
+        }
+    }
+
+    /**
+     * 开始视频传输
+     */
+    async function startTransmission() {
+        const res = await fetch("http://192.168.8.30:8101/start", { method: "POST" });
+        alert(await res.text());
+
+        if (ws && ws.readyState !== WebSocket.CLOSED) {
+            ws.close();
+        }
+
+        ws = new WebSocket("ws://192.168.8.30:8101/ws/video_feed");
+
+        ws.onmessage = function(event) {
+            if (typeof event.data === "string") return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const arrayBuffer = e.target.result;
+                const uint8Array = new Uint8Array(arrayBuffer);
+
+                const sep = "::SEP::";
+                const sepCode = [...sep].map(c => c.charCodeAt(0));
+                let sepIndex = -1;
+
+                for (let i = 0; i < uint8Array.length - sep.length; i++) {
+                    let match = true;
+                    for (let j = 0; j < sep.length; j++) {
+                        if (uint8Array[i + j] !== sepCode[j]) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match) {
+                        sepIndex = i;
+                        break;
+                    }
+                }
+
+                if (sepIndex === -1) {
+                    console.warn("⚠️ 未找到分隔符 ::SEP::");
+                    return;
+                }
+
+                // 图像部分
+                const imgBlob = new Blob([uint8Array.slice(0, sepIndex)], { type: 'image/jpeg' });
+                const url = URL.createObjectURL(imgBlob);
+                pendingImage = url;
+
+                // JSON 参数部分
+                const jsonBytes = uint8Array.slice(sepIndex + sep.length);
+                const decoder = new TextDecoder("utf-8");
+                const dataStr = decoder.decode(jsonBytes);
+
+                try {
+                    const data = JSON.parse(dataStr);
+
+                    // 更新各状态
+                    updateStatus("processStatus", data.process_confirmed, "进行中", "未进行");
+                    
+                    const plugState = 
+                        data.plug_status === 2 ? true : 
+                        data.plug_status === 1 ? false : 
+                        null;
+                    updateStatus("plugStatus", plugState, "已拔走", "未拔走");
+
+                    updateStatus("blackStatus", data.black_put, "已放入", "未放入");
+                    updateStatus("bookStatus", data.book_put, "已放入", "未放入");
+
+                    // ✅ 修正后的错误处理逻辑
+                    if (data.warming_flag === true) {
+                        document.getElementById("warningStatus").innerText = "有错误！";
+                        document.getElementById("warningStatus").className = "status-text status-warning";
+                        
+                        if (currentErrorAcknowledged) {
+                            playAlertSound();
+                            showErrorModal();
+                            currentErrorAcknowledged = false; // 锁住，防止重复弹
+                        }
+                    } else {
+                        // 错误已清除：重置状态，允许下次错误触发弹窗
+                        document.getElementById("warningStatus").innerText = "无";
+                        document.getElementById("warningStatus").className = "status-text status-normal";
+                        currentErrorAcknowledged = true;
+                    }
+
+                } catch (e) {
+                    console.error("❌ JSON 解析失败:", e);
+                }
+            };
+            reader.readAsArrayBuffer(event.data);
+        };
+
+        ws.onerror = (err) => {
+            console.error("WebSocket 错误:", err);
+            alert("⚠️ 视频流异常中断");
+        };
+
+        ws.onclose = () => {
+            stopRendering();
+        };
+
+        if (heartbeatInterval) clearInterval(heartbeatInterval);
+        heartbeatInterval = setInterval(() => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send("ping");
+            }
+        }, 5000);
+
+        renderLoop();
+    }
+
+    /**
+     * 停止传输
+     */
+    async function stopTransmission() {
+        const res = await fetch("http://192.168.8.30:8101/stop", { method: "POST" });
+        alert(await res.text());
+
+        if (ws && ws.readyState !== WebSocket.CLOSED) {
+            ws.close();
+        }
+
+        if (heartbeatInterval) {
+            clearInterval(heartbeatInterval);
+            heartbeatInterval = null;
+        }
+
+        stopRendering();
+    }
+
+    /**
+     * 停止渲染并清理
+     */
+    function stopRendering() {
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
+        }
+        if (lastImageUrl) {
+            URL.revokeObjectURL(lastImageUrl);
+            lastImageUrl = null;
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const defaultImg = new Image();
+        defaultImg.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        defaultImg.onload = () => {
+            ctx.drawImage(defaultImg, 0, 0, canvas.width, canvas.height);
+        };
+    }
+
+    window.addEventListener('load', setupCanvas);
+</script>
+
+</body>
+</html>
+
